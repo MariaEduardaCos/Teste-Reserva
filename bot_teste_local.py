@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
+from calendario_academico import carregar_calendario, pode_reservar
 from notificacoes_reserva import registrar_e_notificar, notificar_falha
 
 try:
@@ -434,12 +435,23 @@ def executar_bot_nova_regra(
     forcar_execucao=False,
     aguardar_abertura=True,
     duracao_max_tentativas_seg=480,
+    exigir_calendario=False,
 ):
     agora = datetime.now()
     status_agenda = verificar_agenda_automacao(agora)
 
     if not data_alvo:
         data_alvo = status_agenda["data_viagem"] or agora.strftime("%Y-%m-%d")
+
+    if exigir_calendario:
+        try:
+            permitido, motivo = pode_reservar(data_alvo, carregar_calendario())
+        except ValueError as erro:
+            print(f"❌ Calendário acadêmico inválido: {erro}")
+            return False
+        if not permitido:
+            print(f"📅 Sem reserva para {data_alvo}: {motivo}.")
+            return False
 
     onibus_selecionado, origem_onibus = obter_onibus_para_data(data_alvo, onibus_forcado=onibus_forcado)
     DADOS_USUARIO["p_onibus"] = onibus_selecionado
@@ -713,6 +725,7 @@ if __name__ == "__main__":
     parser.add_argument("--abrir-as", type=str, help="Define o horário de abertura no site clonado (ex: 18:35)")
     parser.add_argument("--simular", action="store_true", help="Executa uma reserva simulada local sem gravar no banco")
     parser.add_argument("--forcar", action="store_true", help="Ignora o bloqueio de dia/horário e tenta reservar agora")
+    parser.add_argument("--exigir-calendario", action="store_true", help="Bloqueia reservas fora do calendário acadêmico configurado")
     parser.add_argument("--sem-espera", action="store_true", help="Faz apenas 1 tentativa imediata sem aguardar abertura")
 
     args = parser.parse_args()
@@ -792,5 +805,6 @@ if __name__ == "__main__":
         onibus_forcado=args.onibus,
         forcar_execucao=args.forcar,
         aguardar_abertura=not args.sem_espera,
+        exigir_calendario=args.exigir_calendario,
     )
 
