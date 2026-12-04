@@ -92,12 +92,14 @@ def _enviar_telegram(dados):
     payload = {"chat_id": chat_id, "text": _mensagem(dados)}
     codigo = str(dados.get("codigo_reserva") or "").strip().upper()
     if PADRAO_CODIGO.fullmatch(codigo):
-        payload["reply_markup"] = json.dumps({
-            "inline_keyboard": [[{
+        botoes = [[{
                 "text": "❌ Solicitar cancelamento",
                 "callback_data": "cancel:" + codigo,
-            }]]
-        })
+        }]]
+        data_viagem = str(dados.get("data_viagem") or "")
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", data_viagem):
+            botoes.append([{"text": "🔄 Remanejar reserva", "callback_data": "swap-open:" + data_viagem}])
+        payload["reply_markup"] = json.dumps({"inline_keyboard": botoes})
     formulario = urllib.parse.urlencode(payload).encode()
     requisicao = urllib.request.Request(url, data=formulario, method="POST")
     with urllib.request.urlopen(requisicao, timeout=15) as resposta:

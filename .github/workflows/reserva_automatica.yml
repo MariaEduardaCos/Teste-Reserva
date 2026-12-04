@@ -62,15 +62,18 @@ jobs:
           EMAIL_DESTINO: ${{ secrets.EMAIL_DESTINO }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ONIBUS: ${{ inputs.onibus }}
+          FORCAR: ${{ inputs.forcar }}
+        shell: bash
         run: |
-          ARGS=""
-          if [ -n "${{ github.event.inputs.onibus }}" ]; then
-            ARGS="$ARGS --onibus ${{ github.event.inputs.onibus }}"
+          ARGS=(--exigir-calendario)
+          if [ -n "$ONIBUS" ]; then
+            ARGS+=(--onibus "$ONIBUS")
           fi
-          if [ "${{ github.event.inputs.forcar }}" = "true" ]; then
-            ARGS="$ARGS --forcar"
+          if [ "$FORCAR" = "true" ]; then
+            ARGS+=(--forcar)
           fi
-          python3 -u bot_teste_local.py $ARGS
+          python3 -u bot_teste_local.py "${ARGS[@]}"
 
       - name: Salvar historico de notificacoes
         if: ${{ always() }}
