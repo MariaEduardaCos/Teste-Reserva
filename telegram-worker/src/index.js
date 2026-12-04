@@ -97,7 +97,7 @@ async function consultarReserva(env, chatId, date) {
         "\nÔnibus: " + (d.onibus ?? "não informado") +
         "\nPoltrona: " + (d.poltrona ?? "não informada") +
         "\nCódigo: " + (code || "não retornado"),
-        code ? keyboard([[{ text: "❌ Solicitar cancelamento", callback_data: "cancel:" + code }]]) : undefined);
+        code ? keyboard([[{ text: "❌ Solicitar cancelamento", callback_data: "cancel:" + code }], [botaoRemanejar(date)]]) : undefined);
     }
   } catch (_error) {
     await reply(env, chatId, "Não consegui consultar a reserva. Nenhuma nova reserva foi solicitada.");
@@ -105,7 +105,19 @@ async function consultarReserva(env, chatId, date) {
 }
 
 
-const REMANEJAMENTO_AJUDA = "Use /remanejar 13 para trocar no mesmo ônibus ou /remanejar 2 13 para ir ao ônibus 2, poltrona 13. O bot pedirá confirmação antes da troca.";
+const ONIBUS_REMANEJAMENTO = { 1: "Dheimes (0542)", 2: "Adalberto (0519)", 3: "Edson (0507)" };
+const REMANEJAMENTO_AJUDA = "Toque em Remanejar reserva, escolha o ônibus e uma poltrona livre e confirme a troca.";
+
+function botaoRemanejar(data) {
+  return { text: "🔄 Remanejar reserva", callback_data: data ? "swap-open:" + data : "swap-open" };
+}
+
+function menuOnibus(data, onibusAtual) {
+  return keyboard([1, 2, 3].map(onibus => [{
+    text: "Ônibus " + onibus + " · " + ONIBUS_REMANEJAMENTO[onibus] + (onibus === onibusAtual ? " (atual)" : ""),
+    callback_data: "swap-bus:" + data + ":" + onibus,
+  }]));
+}
 
 function dataRemanejavel(agora = new Date()) {
   const f = new Intl.DateTimeFormat("en-CA", {
@@ -151,16 +163,65 @@ async function reservaElegivel(env, data) {
   return { codigo, onibus, poltrona };
 }
 
-async function poltronaLivre(env, data, onibus, poltrona) {
+async function listarPoltronasLivres(env, data, onibus) {
   const rows = await reservaRpc(env, "consultar_poltronas_detalhadas", { p_data: data, p_onibus: onibus });
   if (!Array.isArray(rows)) throw new Error("Resposta inesperada");
-  return !rows.some(r => Number(r.poltrona) === poltrona);
+  const ocupadas = new Set(rows.map(r => Number(r.poltrona)));
+  return Array.from({ length: 48 }, (_, i) => i + 1).filter(poltrona => !ocupadas.has(poltrona));
 }
 
-async function proporRemanejamento(env, chatId, destino, novoOnibus) {
+async function poltronaLivre(env, data, onibus, poltrona) {
+  return (await listarPoltronasLivres(env, data, onibus)).includes(poltrona);
+}
+
+async function abrirMenuRemanejamento(env, chatId, { dataSolicitada, onibus } = {}) {
   const data = dataRemanejavel();
   if (!data) {
     await reply(env, chatId, "O remanejamento fica fechado das 17h às 21h59 (horário de Brasília).");
+    return;
+  }
+  if (dataSolicitada && dataSolicitada !== data) {
+    await reply(env, chatId, "Essa viagem não pode ser remanejada no horário atual.");
+    return;
+  }
+  try {
+    const r = await reservaElegivel(env, data);
+    if (!r) {
+      await reply(env, chatId, "Não encontrei uma única reserva UniRV elegível em ônibus para " + data + ".");
+      return;
+    }
+    if (!onibus) {
+      await reply(env, chatId, "🔄 Remanejamento de " + data +
+        "\nSua reserva: ônibus " + r.onibus + ", poltrona " + r.poltrona +
+        ".\nEscolha o ônibus de destino:", menuOnibus(data, r.onibus));
+      return;
+    }
+
+    const livres = (await listarPoltronasLivres(env, data, onibus))
+      .filter(p => onibus !== r.onibus || p !== r.poltrona);
+    const linhas = [];
+    for (let i = 0; i < livres.length; i += 6) {
+      linhas.push(livres.slice(i, i + 6).map(poltrona => ({
+        text: String(poltrona), callback_data: ["swap-seat", data, onibus, poltrona].join(":"),
+      })));
+    }
+    linhas.push([{ text: "↩️ Escolher outro ônibus", callback_data: "swap-open:" + data }]);
+    await reply(env, chatId, "Ônibus " + onibus + " · " + ONIBUS_REMANEJAMENTO[onibus] +
+      (livres.length ? "\nToque em uma poltrona livre:" : "\nNenhuma outra poltrona livre agora."),
+      keyboard(linhas));
+  } catch (_error) {
+    await reply(env, chatId, "Não consegui listar as opções de remanejamento agora. Tente novamente.");
+  }
+}
+
+async function proporRemanejamento(env, chatId, destino, novoOnibus, dataSolicitada) {
+  const data = dataRemanejavel();
+  if (!data) {
+    await reply(env, chatId, "O remanejamento fica fechado das 17h às 21h59 (horário de Brasília).");
+    return;
+  }
+  if (dataSolicitada && dataSolicitada !== data) {
+    await reply(env, chatId, "Essa viagem não pode mais ser remanejada pelo menu anterior.");
     return;
   }
   try {
@@ -240,11 +301,15 @@ async function handleMessage(env, message) {
   const text = String(message.text || "").trim();
   if (/^\/(start|ajuda|help)(?:@\w+)?$/i.test(text)) {
     await reply(env, chatId,
-      "🚌 Bot de reservas\n\nUse /reserva para consultar amanhã ou /reserva AAAA-MM-DD para outra data.\n\nApós cada nova reserva, use o botão ❌ Solicitar cancelamento para iniciar o processo.\n\nTambém pode enviar /cancelar MU-XXXXXXXX, substituindo pelo seu código.\n\nO cancelamento só ocorre depois de uma segunda confirmação.\n\n" + REMANEJAMENTO_AJUDA);
+      "🚌 Bot de reservas\n\nUse /reserva para consultar amanhã ou /reserva AAAA-MM-DD para outra data.\n\nApós cada nova reserva, use o botão ❌ Solicitar cancelamento para iniciar o processo.\n\nTambém pode enviar /cancelar MU-XXXXXXXX, substituindo pelo seu código.\n\nO cancelamento só ocorre depois de uma segunda confirmação.\n\n" + REMANEJAMENTO_AJUDA, keyboard([[botaoRemanejar()]]));
     return;
   }
   const remanejar = text.match(/^\/remanejar(?:@\w+)?(?:\s+(.+))?$/i);
   if (remanejar) {
+    if (!remanejar[1]) {
+      await abrirMenuRemanejamento(env, chatId);
+      return;
+    }
     const args = (remanejar[1] || "").split(/\s+/);
     const onibus = args.length === 2 ? Number(args[0]) : null;
     const seat = args.at(-1);
@@ -294,6 +359,21 @@ async function handleCallback(env, callback) {
   const data = String(callback.data || "");
   // Always acknowledge callback; Telegram UI won't spin forever.
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
+  const abrir = data.match(/^swap-open(?::(\d{4}-\d{2}-\d{2}))?$/);
+  if (abrir) {
+    await abrirMenuRemanejamento(env, chatId, { dataSolicitada: abrir[1] });
+    return;
+  }
+  const escolherOnibus = data.match(/^swap-bus:(\d{4}-\d{2}-\d{2}):([1-3])$/);
+  if (escolherOnibus) {
+    await abrirMenuRemanejamento(env, chatId, { dataSolicitada: escolherOnibus[1], onibus: Number(escolherOnibus[2]) });
+    return;
+  }
+  const escolherPoltrona = data.match(/^swap-seat:(\d{4}-\d{2}-\d{2}):([1-3]):(\d{1,2})$/);
+  if (escolherPoltrona && poltronaValida(Number(escolherPoltrona[3]))) {
+    await proporRemanejamento(env, chatId, Number(escolherPoltrona[3]), Number(escolherPoltrona[2]), escolherPoltrona[1]);
+    return;
+  }
   if (data === "swap-no") {
     await reply(env, chatId, "Nenhuma troca foi solicitada.");
     return;
