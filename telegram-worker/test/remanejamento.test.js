@@ -138,3 +138,56 @@ test("after 22h Brasília the command only uses tomorrow's travel date", async t
   assert.equal(state.calls[0].payload.p_data, "2026-11-28");
   assert.equal(swaps(state).length, 0);
 });
+
+test("buttons guide the entire flow without typing after entry", async t => {
+  const state = stub(t);
+  state.occupied = [{ poltrona: 13, nome: "Outra pessoa" }, { poltrona: 4 }];
+  await send(message("/start"));
+  const start = notices(state).at(-1).reply_markup.inline_keyboard[0][0];
+  assert.match(start.text, /Remanejar/);
+  await send(callback(start.callback_data));
+  const buses = notices(state).at(-1).reply_markup.inline_keyboard.flat();
+  assert.deepEqual(buses.map(x => x.callback_data), [1, 2, 3].map(n => "swap-bus:" + date + ":" + n));
+  await send(callback(buses[1].callback_data));
+  const seats = notices(state).at(-1).reply_markup.inline_keyboard.flat();
+  assert.equal(seats.length, 47);
+  assert.ok(seats.every(x => Buffer.byteLength(x.callback_data) <= 64));
+  assert.ok(!seats.some(x => x.text === "13" || x.text === "4"));
+  assert.ok(!JSON.stringify(seats).includes("Outra pessoa"));
+  await send(callback(seats.find(x => x.text === "15").callback_data));
+  const confirmation = notices(state).at(-1);
+  assert.match(confirmation.text, /Para: ônibus 2, poltrona 15/);
+  assert.equal(swaps(state).length, 0);
+  await send(callback(confirmation.reply_markup.inline_keyboard[0][0].callback_data));
+  assert.equal(swaps(state).length, 1);
+  assert.equal(swaps(state)[0].payload.p_nova_poltrona, 15);
+});
+
+test("same-bus list hides current seat; unavailable bus allows returning to bus menu", async t => {
+  const state = stub(t);
+  await send(message("/remanejar"));
+  assert.match(notices(state).at(-1).text, /Escolha o ônibus/);
+  await send(callback("swap-bus:" + date + ":1"));
+  assert.ok(!notices(state).at(-1).reply_markup.inline_keyboard.flat().some(x => x.text === "11"));
+  state.occupied = Array.from({ length: 48 }, (_, i) => ({ poltrona: i + 1 }));
+  await send(callback("swap-bus:" + date + ":2"));
+  const notice = notices(state).at(-1);
+  assert.match(notice.text, /Nenhuma outra poltrona livre/);
+  await send(callback(notice.reply_markup.inline_keyboard[0][0].callback_data));
+  assert.match(notices(state).at(-1).text, /Escolha o ônibus/);
+  assert.equal(swaps(state).length, 0);
+});
+
+test("receipt button keeps the travel date; an old button cannot select another trip", async t => {
+  const state = stub(t);
+  await send(message("/reserva " + date));
+  const button = notices(state).at(-1).reply_markup.inline_keyboard.flat().find(x => /Remanejar/.test(x.text));
+  assert.equal(button.callback_data, "swap-open:" + date);
+  t.mock.timers.setTime(Date.parse("2026-11-28T15:00:00Z"));
+  const previous = state.calls.length;
+  await send(callback(button.callback_data));
+  await send(callback("swap-seat:" + date + ":2:13"));
+  assert.ok(state.calls.slice(previous).every(x => x.method === "sendMessage" || x.method === "answerCallbackQuery"));
+  assert.match(notices(state).at(-1).text, /não pode mais ser remanejada/);
+  assert.equal(swaps(state).length, 0);
+});
